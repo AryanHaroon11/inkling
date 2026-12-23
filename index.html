@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Inkling: a neural network from scratch</title>
+<meta name="claude:search" content="Draw a digit and watch a convolutional neural network, written from scratch, recognise it. Shows the network's feature maps, probabilities, test accuracy and confusion matrix. A handwritten digit recogniser demo.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#0b0e14;--card:#131824;--line:#242c3d;--fg:#e8ecf4;--dim:#8d97ab;--hot:#7cf2c5}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 system-ui,sans-serif;padding:32px 16px}
+main{max-width:920px;margin:auto;display:grid;gap:16px}
+h1{font-size:40px;letter-spacing:-1.5px}h1 span{color:var(--hot)}h2{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:1px;margin-bottom:12px}
+p{color:var(--dim)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;min-width:0}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+canvas{image-rendering:pixelated;border-radius:8px;background:#000}
+#pad{width:100%;max-width:360px;aspect-ratio:1;touch-action:none;cursor:crosshair;border:1px solid var(--line);display:block}
+button{margin-top:12px;background:var(--hot);color:#07130e;border:0;border-radius:8px;padding:9px 22px;font-weight:700;cursor:pointer}
+.bar{display:grid;grid-template-columns:14px 1fr 52px;gap:10px;align-items:center;font-variant-numeric:tabular-nums}
+.bar div{height:13px;background:#0b0e14;border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;background:var(--hot);width:0;transition:width .15s}
+.maps{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}.maps canvas{width:64px;height:64px}
+#see{width:112px;height:112px}
+.stats{display:flex;flex-wrap:wrap;gap:32px}.stats b{display:block;font-size:30px;color:var(--hot)}
+.scroll{overflow-x:auto}table{border-collapse:collapse;font-size:12px;margin:auto;font-variant-numeric:tabular-nums}td,th{width:38px;height:28px;text-align:center;border:1px solid var(--line)}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Ink<span>ling</span></h1><p>A convolutional neural network written from scratch. No ML libraries. Draw a digit and watch it think, right in your browser.</p></header>
+<div class="two">
+  <section class="card"><h2>Draw 0–9</h2><canvas id="pad" width="280" height="280" aria-label="Drawing pad"></canvas><button id="clear">Clear</button></section>
+  <section class="card"><h2>Prediction</h2><div id="bars"></div><h2 style="margin-top:20px">What the network receives (28×28)</h2><canvas id="see" width="28" height="28"></canvas></section>
+</div>
+<section class="card"><h2>Layer 1: 8 feature maps</h2><div class="maps" id="m1"></div><h2>Layer 2: 16 feature maps</h2><div class="maps" id="m2"></div></section>
+<section class="card"><h2>Measured on 10,000 MNIST test images</h2><div class="stats" id="stats"></div></section>
+<section class="card"><h2>Confusion matrix (row = true digit, column = guess)</h2><div class="scroll"><table id="cm"></table></div></section>
+</main>
+<script type="module">
+import { decode, run, preprocess } from './net.js';
+const $ = id => document.getElementById(id);
+const pad = $('pad'), ctx = pad.getContext('2d', { willReadFrequently: true });
+let weights, down = false, last;
+
+$('bars').innerHTML = [...Array(10).keys()].map(d => `<div class="bar"><b>${d}</b><div><i></i></div><span>–</span></div>`).join('');
+const mapCanvas = (parent, size) => { const c = document.createElement('canvas'); c.width = c.height = size; $(parent).append(c); return c; };
+const m1 = [...Array(8)].map(() => mapCanvas('m1', 24)), m2 = [...Array(16)].map(() => mapCanvas('m2', 8));
+
+function paint(canvas, data) {
+  const n = canvas.width, g = canvas.getContext('2d'), img = g.createImageData(n, n), max = Math.max(...data) || 1;
+  data.forEach((v, i) => { const t = v / max; img.data.set([124 * t, 242 * t, 197 * t, 255], i * 4); });
+  g.putImageData(img, 0, 0);
+}
+
+function update() {
+  if (!weights) return;
+  const rgba = ctx.getImageData(0, 0, 280, 280).data, gray = new Float32Array(78400);
+  for (let i = 0; i < 78400; i++) gray[i] = rgba[i * 4] / 255;
+  const x = preprocess(gray, 280);
+  const out = x && run(weights, x);
+  document.querySelectorAll('.bar').forEach((row, d) => {
+    const p = out ? out.probs[d] : 0;
+    row.querySelector('i').style.width = p * 100 + '%';
+    row.querySelector('span').textContent = out ? (p * 100).toFixed(1) + '%' : '–';
+  });
+  paint($('see'), x || new Float32Array(784));
+  m1.forEach((c, i) => paint(c, out ? out.c1.slice(i * 576, (i + 1) * 576) : new Float32Array(576)));
+  m2.forEach((c, i) => paint(c, out ? out.c2.slice(i * 64, (i + 1) * 64) : new Float32Array(64)));
+}
+
+const point = e => { const r = pad.getBoundingClientRect(); return [(e.clientX - r.left) * 280 / r.width, (e.clientY - r.top) * 280 / r.height]; };
+function stroke(to) {
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 22; ctx.lineCap = ctx.lineJoin = 'round';
+  ctx.beginPath(); ctx.moveTo(...last); ctx.lineTo(...to); ctx.stroke(); last = to; update();
+}
+pad.onpointerdown = e => { pad.setPointerCapture(e.pointerId); down = true; last = point(e); stroke(last); };
+pad.onpointermove = e => down && stroke(point(e));
+pad.onpointerup = pad.onpointercancel = () => { down = false; };
+$('clear').onclick = () => { ctx.clearRect(0, 0, 280, 280); update(); };
+
+fetch('./model.json').then(r => r.json()).then(m => {
+  weights = m.weights.map(decode);
+  $('stats').innerHTML = [[(m.accuracy * 100).toFixed(2) + '%', 'test accuracy'], [m.params.toLocaleString(), 'parameters'], ['60,000', 'training images']]
+    .map(([v, l]) => `<div><b>${v}</b>${l}</div>`).join('');
+  $('cm').innerHTML = '<tr><th></th>' + m.confusion.map((_, i) => `<th>${i}</th>`).join('') + '</tr>' +
+    m.confusion.map((row, i) => `<tr><th>${i}</th>` + row.map((n, j) => {
+      const a = i === j ? 0.45 : Math.min(n / 25, 1);
+      return `<td style="background:rgba(${i === j ? '124,242,197' : '255,110,110'},${a})">${n || ''}</td>`;
+    }).join('') + '</tr>').join('');
+  update();
+}).catch(() => { $('stats').textContent = 'Could not load the model. Serve this folder over HTTP and reload.'; });
+</script>
+</body>
+</html>
